@@ -1,0 +1,45 @@
+{
+  "provider_id": {
+    "description": "审核模型",
+    "type": "string",
+    "default": "",
+    "hint": "留空=跟随对话默认模型。填任意已配置的 provider id，比如 deepseek/deepseek-chat。这个模型只做风险判定，不带对话上下文。选中的 provider 不存在时自动回落到对话默认模型。"
+  },
+  "agent_nickname": {
+    "description": "发起者称呼",
+    "type": "string",
+    "default": "",
+    "hint": "审批卡标题上显示谁在申请 root，例如「【sudo 请求 · 大肥鱼】」。留空=自动用当前 persona 的名字，取不到则显示「助手」；填了就用你写的。"
+  },
+  "timeout_seconds": {
+    "description": "审批超时（秒）",
+    "type": "int",
+    "default": 90,
+    "hint": "超时未点击一律视为拒绝，命令不执行。必须小于框架的工具执行超时（默认 120 秒），否则按钮还没点就被框架掐断。"
+  },
+  "sudo_password": {
+    "description": "sudo 密码",
+    "type": "string",
+    "secret": true,
+    "default": "",
+    "hint": "填一次就行。插件加载时会把它加密写进 data/secret.enc（0600），并把这里清空。"
+  },
+  "approver_umo": {
+    "description": "审批人会话",
+    "type": "string",
+    "default": "",
+    "hint": "留空=发到发起命令的会话；填 unified_msg_origin 可把审批固定发给管理员私聊。"
+  },
+  "max_output_chars": {
+    "description": "回传输出上限（字符）",
+    "type": "int",
+    "default": 4000,
+    "hint": "stdout/stderr 合计不超过这个长度就原样回传；超过只回尾部这么多，并加上退出码与来源标记。"
+  },
+  "command_timeout_seconds": {
+    "description": "命令执行超时（秒）",
+    "type": "int",
+    "default": 120,
+    "hint": "超过就杀掉，按超时失败记。"
+  }
+}

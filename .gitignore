@@ -1,0 +1,14 @@
+# 运行时数据：密码密文、密钥、票据、审计日志，一律不入库
+data/
+
+# 本机工具产物
+__pycache__/
+*.pyc
+.codegraph/
+.venv/
+venv/
+
+# 编辑器
+.idea/
+.vscode/
+.DS_Store
