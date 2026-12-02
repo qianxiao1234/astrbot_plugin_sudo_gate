@@ -12,7 +12,7 @@ LLM 拿不到 shell 的直通权限，只能"申请"，执行与否由按钮决�
    - 审核放行 → `[确认执行] [取消]`
    - 审核拒绝或 risk=high → `[无视风险] [取消]`
 4. 点「无视风险」不执行，先弹**二次确认** `[确认执行] [取消]`
-5. 批准后 LLM 再用 `sudo_run(ticket)` 凭票据执行；票据一次性，默认 60 秒内有效
+5. 批准后 LLM 再用 `sudo_run(ticket)` 凭票据执行；票据一次性，默认 60 秒内有效。票据号可以只给前 8 位（前缀命中多张时会拒绝并要求写长点）
 6. 长命令改用 `sudo_request(command, reason, background=True)`：批准后直接后台拉起，日志落 `data/plugin_data/astrbot_plugin_sudo_gate/jobs/`，用 `sudo_job(job_id)` 查进度
 7. 执行时用插件内部保存的密码 `sudo -S` 提权，全程追加到 `data/plugin_data/astrbot_plugin_sudo_gate/audit.jsonl`
 
@@ -32,7 +32,8 @@ LLM 拿不到 shell 的直通权限，只能"申请"，执行与否由按钮决�
 | `max_output_chars` | 回传输出上限，默认 4000。不超就原样回传，超了只回尾部 |
 | `command_timeout_seconds` | 同步执行等待上限，默认 120。受框架 120 秒工具超时硬顶，实际最多生效 110 秒；更长请用 `background=true` |
 | `audit_keep` | 审计保留条数，默认 500（下限 100）。超了从头部裁掉，不轮转文件 |
-| `job_log_max_mb` | 后台任务单份日志上限，默认 10 MB。靠 `ulimit -f` 硬限，刷屏命令会被 SIGXFSZ 打断 |
+| `job_log_max_mb` | 后台任务日志保留上限，默认 10 MB。**任务跑完后**超限只保留尾部，不杀进程；填 0 不裁 |
+| `job_file_limit_mb` | 后台任务单文件写入上限，默认 **0（不限）**。靠 `ulimit -f` 实现，属进程级限制，会连带管住命令自己写的文件（`apt install` / `docker save` / `dd` 写大文件会被 SIGXFSZ 杀掉），只在需要防刷屏时开 |
 
 ## 审批卡长什么样
 

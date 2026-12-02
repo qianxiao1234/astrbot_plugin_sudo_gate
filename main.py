@@ -148,6 +148,32 @@ def _ticket_set(rid: str, **patch) -> dict | None:
     return rec
 
 
+def _ticket_resolve(prefix: str) -> tuple[str | None, dict | None, int]:
+    """按编号或前缀取票，返回 (完整编号, 记录, 前缀命中数)。
+
+    前缀只给前几位就行；命中多张时返回 (None, None, 命中数)，让调用方回一句把编号写长点。
+    """
+    prefix = (prefix or "").strip().lower()
+    if not prefix:
+        return None, None, 0
+    rec = _ticket_read(prefix)
+    if rec:
+        return prefix, rec, 1
+    TICKETS.mkdir(parents=True, exist_ok=True)
+    hits: list[tuple[str, dict]] = []
+    for path in TICKETS.glob("*.json"):
+        if not path.stem.startswith(prefix):
+            continue
+        r = _ticket_read(path.stem)
+        if r:
+            hits.append((path.stem, r))
+    if not hits:
+        return None, None, 0
+    if len(hits) == 1:
+        return hits[0][0], hits[0][1], 1
+    return None, None, len(hits)
+
+
 def _ticket_find(prefix: str) -> tuple[str, dict] | None:
     """按编号前缀找票据，优先返回还没处理的那张。"""
     TICKETS.mkdir(parents=True, exist_ok=True)
@@ -171,7 +197,7 @@ def _ticket_find(prefix: str) -> tuple[str, dict] | None:
     return hits[0]
 
 
-@register(PLUGIN_NAME, "qianxiao1234", "sudo 审批闸门：独立审核 + QQ 按钮确认 + 插件内提权", "0.2.1")
+@register(PLUGIN_NAME, "qianxiao1234", "sudo 审批闸门：独立审核 + QQ 按钮确认 + 插件内提权", "0.2.2")
 class SudoGate(Star):
     def __init__(self, context: Context, config: dict | None = None):
         super().__init__(context)
@@ -547,13 +573,30 @@ class SudoGate(Star):
             err = "sudo 密码被拒（插件里存的那份可能已经过期）\n" + err
         return {"ok": proc.returncode == 0, "code": proc.returncode, "out": out, "err": err}
 
-    def _job_log_blocks(self, default_mb: int = 10) -> int:
-        """ulimit -f 的单位是 1024 字节块。"""
+    def _job_file_limit_blocks(self) -> int:
+        """ulimit -f 的块数（1 块 = 1024 字节），0 表示不设上限。
+
+        注意这个是**进程级文件大小上限**，会连带管住命令自己写的文件，
+        `apt install` / `docker save` 这类会写大文件的命令会被 SIGXFSZ 杀掉，
+        所以默认关闭，要防刷屏才自己开。
+        """
         try:
-            mb = int(self.config.get("job_log_max_mb") or default_mb)
+            mb = int(self.config.get("job_file_limit_mb") or 0)
         except (TypeError, ValueError):
-            mb = default_mb
-        return max(1, mb) * 1024
+            mb = 0
+        return max(0, mb) * 1024
+
+    def _job_log_cap_bytes(self) -> int:
+        """日志硬上限字节数，0 表示不裁。超了只留尾部，不杀进程。"""
+        # 注意不能写 `or 10`：填 0 是「不裁」，不能用假值回退
+        raw = self.config.get("job_log_max_mb", 10)
+        if raw is None or raw == "":
+            raw = 10
+        try:
+            mb = int(raw)
+        except (TypeError, ValueError):
+            mb = 10
+        return max(0, mb) * 1024 * 1024
 
     def _launch_job(self, rid: str, command: str) -> dict:
         """后台跑：nohup 掉，输出写 data/jobs/<rid>.log，退出码写 <rid>.rc。"""
@@ -565,11 +608,23 @@ class SudoGate(Star):
         meta = JOBS / f"{rid}.json"
         if not password:
             return {"ok": False, "log": str(log), "err": "插件里没有可用的 sudo 密码"}
-        script = (
-            f"ulimit -f {self._job_log_blocks()} 2>/dev/null; "
-            f"( {command}\n) > {shlex.quote(str(log))} 2>&1 < /dev/null; "
-            f"echo $? > {shlex.quote(str(rc))}"
-        )
+        log_q = shlex.quote(str(log))
+        rc_q = shlex.quote(str(rc))
+        tmp_q = shlex.quote(str(JOBS / f"{rid}.log.tmp"))
+        blocks = self._job_file_limit_blocks()
+        cap = self._job_log_cap_bytes()
+        parts = []
+        if blocks:
+            parts.append(f"ulimit -f {blocks} 2>/dev/null")
+        parts.append(f"( {command}\n) > {log_q} 2>&1 < /dev/null; __sg_rc=$?")
+        if cap:
+            parts.append(
+                f'if [ "$(wc -c < {log_q})" -gt {cap} ] 2>/dev/null; then '
+                f'{{ echo "[sudo_gate] 日志超过 {cap} 字节，只保留尾部"; '
+                f"tail -c {cap} {log_q}; }} > {tmp_q} && mv -f {tmp_q} {log_q}; fi"
+            )
+        parts.append(f"echo $__sg_rc > {rc_q}")
+        script = "; ".join(parts) + "\n"
         try:
             proc = subprocess.Popen(
                 self._sudo_argv(script),
@@ -789,10 +844,11 @@ class SudoGate(Star):
         票据绑定那条命令，单次有效，默认 60 秒作废。
 
         Args:
-            ticket(string): sudo_request 返回的票据编号
+            ticket(string): sudo_request 返回的票据编号，可以只给前 8 位
         """
-        rid = (ticket or "").strip()
-        rec = _ticket_read(rid)
+        rid, rec, hits = _ticket_resolve(ticket)
+        if hits > 1:
+            return f"有 {hits} 张票据都以这几位开头，再多给几位编号"
         if not rec:
             return "票据不存在，或者已经过期作废了"
         if rec.get("status") != "approve":
