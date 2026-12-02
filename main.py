@@ -115,12 +115,28 @@ def _ticket_read(rid: str) -> dict | None:
         return None
 
 
+def _ticket_prune(keep: int = 200) -> None:
+    """票据文件只增不减，按 mtime 只留最近 keep 张。"""
+    try:
+        paths = sorted(
+            TICKETS.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True
+        )
+    except OSError:
+        return
+    for p in paths[keep:]:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
 def _ticket_write(rec: dict) -> None:
     TICKETS.mkdir(parents=True, exist_ok=True)
     path = _ticket_path(rec["rid"])
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)
+    _ticket_prune()
 
 
 def _ticket_set(rid: str, **patch) -> dict | None:
