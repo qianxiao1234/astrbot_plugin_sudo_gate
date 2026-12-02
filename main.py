@@ -742,7 +742,7 @@ class SudoGate(Star):
                 f"下一步用 sudo_run 把这张票据递进去执行；票据 {int(TICKET_TTL)} 秒内有效，只能用一次。"
             )
         if decision == "deny":
-            self._audit({"rid": rid, "command": command, "decision": "denied", "review": review})
+            # 拒绝的审计由按钮回调 / 「不准」命令那条路写，这里不再重复记一条
             return "审批结论：已拒绝（管理员点了取消或发了不准），命令没有执行。"
         self._audit({"rid": rid, "command": command, "decision": "timeout", "review": review})
         return f"审批结论：等了 {self._ttl()} 秒没人批，作废，命令没有执行。"
