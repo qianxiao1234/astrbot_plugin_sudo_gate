@@ -470,16 +470,41 @@ class SudoGate(Star):
 
     # ---------------- 执行 ----------------
 
-    def _run(self, command: str) -> dict:
-        password = self._password()
-        if not password:
-            return {"ok": False, "code": None, "out": "", "err": "插件里没有可用的 sudo 密码"}
-        env = {
+    def _sudo_env(self) -> dict:
+        return {
             "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "HOME": os.path.expanduser("~"),
             "LANG": "C.UTF-8",
             "LC_ALL": "C.UTF-8",
         }
+
+    @staticmethod
+    def _sudo_argv(script: str) -> list[str]:
+        return ["sudo", "-S", "-p", "", "--", "/bin/bash", "-lc", script]
+
+    def _prune_jobs(self, keep: int = 50) -> None:
+        """job 文件只增不减会堆满，按修改时间只留最近 keep 组。
+
+        log/rc 是 root 写的，但 jobs/ 目录属于插件进程用户，unlink 不需要文件权限。
+        """
+        try:
+            metas = sorted(
+                JOBS.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True
+            )
+        except OSError:
+            return
+        for meta in metas[keep:]:
+            rid = meta.stem
+            for p in (JOBS / f"{rid}.json", JOBS / f"{rid}.log", JOBS / f"{rid}.rc"):
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+
+    def _run(self, command: str) -> dict:
+        password = self._password()
+        if not password:
+            return {"ok": False, "code": None, "out": "", "err": "插件里没有可用的 sudo 密码"}
         limit = 120
         try:
             limit = max(5, int(self.config.get("command_timeout_seconds") or 120))
@@ -488,12 +513,12 @@ class SudoGate(Star):
         limit = min(limit, SYNC_LIMIT)
         try:
             proc = subprocess.run(
-                ["sudo", "-S", "-p", "", "--", "/bin/bash", "-lc", command],
+                self._sudo_argv(command),
                 input=password + "\n",
                 capture_output=True,
                 text=True,
                 timeout=limit,
-                env=env,
+                env=self._sudo_env(),
             )
         except subprocess.TimeoutExpired:
             return {"ok": False, "code": None, "out": "", "err": f"执行超过 {limit} 秒被中止"}
@@ -508,28 +533,23 @@ class SudoGate(Star):
         """后台跑：nohup 掉，输出写 data/jobs/<rid>.log，退出码写 <rid>.rc。"""
         password = self._password()
         JOBS.mkdir(parents=True, exist_ok=True)
+        self._prune_jobs()
         log = JOBS / f"{rid}.log"
         rc = JOBS / f"{rid}.rc"
         meta = JOBS / f"{rid}.json"
         if not password:
             return {"ok": False, "log": str(log), "err": "插件里没有可用的 sudo 密码"}
-        env = {
-            "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-            "HOME": os.path.expanduser("~"),
-            "LANG": "C.UTF-8",
-            "LC_ALL": "C.UTF-8",
-        }
         script = (
             f"( {command}\n) > {shlex.quote(str(log))} 2>&1; "
             f"echo $? > {shlex.quote(str(rc))}"
         )
         try:
             proc = subprocess.Popen(
-                ["sudo", "-S", "-p", "", "--", "/bin/bash", "-lc", script],
+                self._sudo_argv(script),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                env=env,
+                env=self._sudo_env(),
                 start_new_session=True,
             )
         except Exception as e:  # noqa: BLE001
