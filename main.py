@@ -5,8 +5,10 @@
   2. 插件把命令丢给一个无上下文模型做风险判定，只判该不该放行
   3. 发一条带按钮的消息给管理员：安全 → [确认执行][取消]；危险 → [无视风险][取消]
   4. 点「无视风险」不进执行，先弹二级确认 [确认执行][取消]
-  5. 批准后用 sudo_run(ticket) 凭票据执行，票据一次性、超时即作废
-  6. 执行时用插件内部保存的密码 `sudo -S` 提权，全程写 data/audit.jsonl
+  5. 批准后用 sudo_run(ticket) 凭票据同步执行，票据一次性、超时即作废
+  6. 长命令用 sudo_request(background=True)，批准后直接后台拉起，日志落 data/jobs，
+     之后用 sudo_job(job_id) 查进度与退出码（绕开框架 120 秒工具超时）
+  7. 执行时用插件内部保存的密码 `sudo -S` 提权，全程写 data/audit.jsonl
 """
 
 from __future__ import annotations
@@ -15,7 +17,9 @@ import asyncio
 import base64
 import json
 import os
+import shlex
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -37,8 +41,12 @@ SECRET = DATA / "secret.enc"
 KEYFILE = DATA / "key.bin"
 AUDIT = DATA / "audit.jsonl"
 TICKETS = DATA / "tickets"
+JOBS = DATA / "jobs"
 
 TICKET_TTL = 60.0  # 批下来之后票据还能用的时限
+# 框架给单次工具调用的时间是硬顶（默认 120 秒），同步执行等不到更久：
+# 等超了协程会被砍、子进程变孤儿，所以同步模式在这里自己先收口。
+SYNC_LIMIT = 110
 
 ACT_APPROVE = "sudo_gate_approve"
 ACT_OVERRIDE = "sudo_gate_override"
@@ -121,7 +129,7 @@ def _ticket_find(prefix: str) -> tuple[str, dict] | None:
     return hits[0]
 
 
-@register(PLUGIN_NAME, "qianxiao1234", "sudo 审批闸门：独立审核 + QQ 按钮确认 + 插件内提权", "0.1.0")
+@register(PLUGIN_NAME, "qianxiao1234", "sudo 审批闸门：独立审核 + QQ 按钮确认 + 插件内提权", "0.2.0")
 class SudoGate(Star):
     def __init__(self, context: Context, config: dict | None = None):
         super().__init__(context)
@@ -428,6 +436,7 @@ class SudoGate(Star):
             limit = max(5, int(self.config.get("command_timeout_seconds") or 120))
         except Exception:  # noqa: BLE001
             pass
+        limit = min(limit, SYNC_LIMIT)
         try:
             proc = subprocess.run(
                 ["sudo", "-S", "-p", "", "--", "/bin/bash", "-lc", command],
@@ -445,6 +454,102 @@ class SudoGate(Star):
         if proc.returncode != 0 and ("密码" in err or "password" in err.lower()):
             err = "sudo 密码被拒（插件里存的那份可能已经过期）\n" + err
         return {"ok": proc.returncode == 0, "code": proc.returncode, "out": out, "err": err}
+
+    def _launch_job(self, rid: str, command: str) -> dict:
+        """后台跑：nohup 掉，输出写 data/jobs/<rid>.log，退出码写 <rid>.rc。"""
+        password = self._password()
+        JOBS.mkdir(parents=True, exist_ok=True)
+        log = JOBS / f"{rid}.log"
+        rc = JOBS / f"{rid}.rc"
+        meta = JOBS / f"{rid}.json"
+        if not password:
+            return {"ok": False, "log": str(log), "err": "插件里没有可用的 sudo 密码"}
+        env = {
+            "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "HOME": os.path.expanduser("~"),
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+        }
+        script = (
+            f"( {command}\n) > {shlex.quote(str(log))} 2>&1; "
+            f"echo $? > {shlex.quote(str(rc))}"
+        )
+        try:
+            proc = subprocess.Popen(
+                ["sudo", "-S", "-p", "", "--", "/bin/bash", "-lc", script],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=env,
+                start_new_session=True,
+            )
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "log": str(log), "err": f"后台启动失败：{e}"}
+        try:
+            if proc.stdin:
+                proc.stdin.write((password + "\n").encode())
+                proc.stdin.close()
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[sudo_gate] {rid[:8]} 写 sudo 密码失败：{e}")
+
+        def _reap() -> None:
+            try:
+                proc.wait()
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(target=_reap, daemon=True).start()
+        rec = {
+            "rid": rid,
+            "command": command,
+            "pid": proc.pid,
+            "log": str(log),
+            "started": time.time(),
+        }
+        try:
+            meta.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[sudo_gate] 任务元信息写入失败：{e}")
+        return {"ok": True, "log": str(log), "rc": str(rc), "pid": proc.pid}
+
+    def _job_status(self, rid: str) -> dict:
+        """返回后台任务状态：done/running/lost/unknown。"""
+        meta_p = JOBS / f"{rid}.json"
+        if not meta_p.exists():
+            return {"exists": False}
+        try:
+            meta = json.loads(meta_p.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            return {"exists": False}
+        rc_p = JOBS / f"{rid}.rc"
+        log_p = JOBS / f"{rid}.log"
+        code = None
+        if rc_p.exists():
+            try:
+                code = int(rc_p.read_text(encoding="utf-8").strip() or "-1")
+            except Exception:  # noqa: BLE001
+                code = -1
+        state = "running"
+        if code is not None:
+            state = "done"
+        else:
+            pid = meta.get("pid")
+            alive = False
+            if pid:
+                try:
+                    os.kill(int(pid), 0)
+                    alive = True
+                except Exception:  # noqa: BLE001
+                    alive = False
+            if not alive:
+                state = "lost"
+        return {
+            "exists": True,
+            "state": state,
+            "code": code,
+            "meta": meta,
+            "log": log_p,
+        }
 
     def _format_result(self, result: dict) -> str:
         limit = 4000
@@ -478,16 +583,19 @@ class SudoGate(Star):
 
     @filter.llm_tool(name="sudo_request")
     async def tool_sudo_request(
-        self, event: AstrMessageEvent, command: str, reason: str = ""
+        self, event: AstrMessageEvent, command: str, reason: str = "", background: bool = False
     ) -> str:
         """第一步：把要 root 执行的命令送去独立审核，再发按钮给管理员批。只回审批结论，不执行命令。
 
         审核没放行的命令不会等审批，直接拒。
         拿到「已同意」和票据之后，必须再用 sudo_run 把票据递进去，才会真正执行。
+        命令要跑得久（apt、编译、备份）就把 background 设 True：批准后直接后台拉起，
+        用 sudo_job 查进度，不会被框架 120 秒工具超时掐掉。
 
         Args:
             command(string): 要执行的完整 shell 命令，原样执行，不要带 sudo 前缀
             reason(string): 为什么要跑，一句话交代清楚
+            background(boolean): 是否后台执行，默认 false；长命令用 true
         """
         command = (command or "").strip()
         if not command:
@@ -522,6 +630,27 @@ class SudoGate(Star):
                     "review": review,
                 }
             )
+            if background:
+                job = self._launch_job(rid, command)
+                if not job["ok"]:
+                    return f"审批通过了，但后台启动失败：{job['err']}"
+                _ticket_set(rid, used=True, used_at=time.time())
+                self._audit(
+                    {
+                        "rid": rid,
+                        "command": command,
+                        "decision": "job_started",
+                        "review": review,
+                        "pid": job.get("pid"),
+                    }
+                )
+                logger.info(f"[sudo_gate] {rid[:8]} 已转后台，pid={job.get('pid')}")
+                return (
+                    f"审批结论：已同意，命令已转到后台跑。\n"
+                    f"job：{rid}\n"
+                    f"日志：{job['log']}\n"
+                    f"用 sudo_job 传这张 job 号看进度和退出码，框架的工具超时碰不到它。"
+                )
             return (
                 f"审批结论：已同意。命令：{command}\n"
                 f"票据：{rid}\n"
@@ -570,6 +699,45 @@ class SudoGate(Star):
         )
         logger.info(f"[sudo_gate] {rid[:8]} 执行完，退出码 {result['code']}")
         return self._format_result(result)
+
+    @filter.llm_tool(name="sudo_job")
+    async def tool_sudo_job(
+        self, event: AstrMessageEvent, job_id: str, tail_lines: int = 40
+    ) -> str:
+        """查后台任务：跑完没有、退出码多少、日志尾部发生了什么。
+
+        只查不执行，不需要审批。
+
+        Args:
+            job_id(string): sudo_request(background=True) 返回的 job 号
+            tail_lines(number): 日志尾部显示多少行，默认 40
+        """
+        rid = (job_id or "").strip()
+        if not rid or any(c not in "0123456789abcdefABCDEF" for c in rid):
+            return "job 号格式不对，只由十六进制字符组成"
+        st = self._job_status(rid)
+        if not st.get("exists"):
+            return "没有这个 job 号的记录"
+        meta = st["meta"]
+        try:
+            n = max(1, min(200, int(tail_lines)))
+        except Exception:  # noqa: BLE001
+            n = 40
+        state_cn = {"done": "已结束", "running": "还在跑", "lost": "进程没了但没留下退出码（可能被中断）"}
+        head = f"job {rid[:8]} · {state_cn.get(st['state'], st['state'])}"
+        if st["state"] == "done":
+            head += f" · 退出码 {st['code']}"
+        head += f"\n命令：{str(meta.get('command'))[:120]}"
+        log_p = st["log"]
+        tail = ""
+        if log_p.exists():
+            try:
+                lines = log_p.read_text(encoding="utf-8", errors="replace").splitlines()
+                tail = "\n".join(lines[-n:])
+            except Exception as e:  # noqa: BLE001
+                tail = f"（日志读不出来：{e}）"
+        body = f"\n日志尾部 {n} 行：\n{tail}" if tail else "\n日志还是空的"
+        return head + body
 
     @filter.llm_tool(name="sudo_audit")
     async def tool_sudo_audit(self, event: AstrMessageEvent, limit: int = 10) -> str:

@@ -13,7 +13,8 @@ LLM 拿不到 shell 的直通权限，只能"申请"，执行与否由按钮决�
    - 审核拒绝或 risk=high → `[无视风险] [取消]`
 4. 点「无视风险」不执行，先弹**二次确认** `[确认执行] [取消]`
 5. 批准后 LLM 再用 `sudo_run(ticket)` 凭票据执行；票据一次性，默认 60 秒内有效
-6. 执行时用插件内部保存的密码 `sudo -S` 提权，全程追加到 `data/audit.jsonl`
+6. 长命令改用 `sudo_request(command, reason, background=True)`：批准后直接后台拉起，日志落 `data/jobs/`，用 `sudo_job(job_id)` 查进度
+7. 执行时用插件内部保存的密码 `sudo -S` 提权，全程追加到 `data/audit.jsonl`
 
 ## 一次性装好
 
@@ -29,7 +30,7 @@ LLM 拿不到 shell 的直通权限，只能"申请"，执行与否由按钮决�
 | `sudo_password` | 填一次。加载时加密写入 `data/secret.enc`（0600），配置里的明文自动清空 |
 | `approver_umo` | 留空=发到发起会话；填 unified_msg_origin 可固定发给管理员私聊 |
 | `max_output_chars` | 回传输出上限，默认 4000。不超就原样回传，超了只回尾部 |
-| `command_timeout_seconds` | 命令执行超时，默认 120 |
+| `command_timeout_seconds` | 同步执行等待上限，默认 120。受框架 120 秒工具超时硬顶，实际最多生效 110 秒；更长请用 `background=true` |
 
 ## 审批卡长什么样
 
@@ -59,6 +60,22 @@ apt update
 [确认执行] [取消]
 ```
 
+## 长命令：background
+
+框架给单次工具调用只有 120 秒（`sudo_run` 同步执行时实测在这条线被砍，sync 模式因此自己收口在 110 秒）。`apt upgrade` 这种跑几分钟的命令不要用 `sudo_run`：
+
+```
+sudo_request(command="apt-get -y upgrade", reason="升级系统包", background=True)
+```
+
+批准后直接起后台进程，输出写 `data/jobs/<job>.log`，退出码写 `<job>.rc`，然后工具立刻返回 job 号。查进度：
+
+```
+sudo_job(job_id="<job>", tail_lines=40)
+```
+
+返回三种状态：`还在跑` / `已结束 · 退出码 N` / `进程没了但没留下退出码（可能被中断）`。后台任务不占用审批等待窗口，也不再经过按钮，随进程自己跑完。
+
 ## 输出回传
 
 - stdout/stderr 合计不超过 `max_output_chars` 时，原样回传，不加任何包装
@@ -82,7 +99,7 @@ astrbot_plugin_sudo_gate/
 ├── metadata.yaml      # 插件元信息
 ├── _conf_schema.json  # 配置面板
 ├── README.md
-└── data/              # 运行时生成：secret.enc / key.bin / tickets / audit.jsonl（不入库）
+└── data/              # 运行时生成：secret.enc / key.bin / tickets / jobs / audit.jsonl（不入库）
 ```
 
 ## License
