@@ -342,6 +342,8 @@ class SudoGate(Star):
         token = encode_button_callback(
             action_id, {"rid": rid}, expires_at=time.time() + int(self._ttl())
         )
+        # 只放编号前 8 位：QQ 官方会把 button id 截到 26 字符，
+        # "sudo_gate_approve_" 就占 18 位，写全号也回不来（实测回调 payload 也会变 {}）。
         return Button(
             id=f"{action_id}_{rid[:8]}",
             label=label,
