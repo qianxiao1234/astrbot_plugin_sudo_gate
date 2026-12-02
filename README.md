@@ -13,12 +13,12 @@ LLM 拿不到 shell 的直通权限，只能"申请"，执行与否由按钮决�
    - 审核拒绝或 risk=high → `[无视风险] [取消]`
 4. 点「无视风险」不执行，先弹**二次确认** `[确认执行] [取消]`
 5. 批准后 LLM 再用 `sudo_run(ticket)` 凭票据执行；票据一次性，默认 60 秒内有效
-6. 长命令改用 `sudo_request(command, reason, background=True)`：批准后直接后台拉起，日志落 `data/jobs/`，用 `sudo_job(job_id)` 查进度
-7. 执行时用插件内部保存的密码 `sudo -S` 提权，全程追加到 `data/audit.jsonl`
+6. 长命令改用 `sudo_request(command, reason, background=True)`：批准后直接后台拉起，日志落 `data/plugin_data/astrbot_plugin_sudo_gate/jobs/`，用 `sudo_job(job_id)` 查进度
+7. 执行时用插件内部保存的密码 `sudo -S` 提权，全程追加到 `data/plugin_data/astrbot_plugin_sudo_gate/audit.jsonl`
 
 ## 一次性装好
 
-把目录放进 `AstrBot/data/plugins/`，重启或重载，然后在插件设置里填一次 `sudo_password`。填完加载时会被加密写进 `data/secret.enc`（0600），配置里的明文自动清空。
+把目录放进 `AstrBot/data/plugins/`，重启或重载，然后在插件设置里填一次 `sudo_password`。填完加载时会被加密写进 `data/plugin_data/astrbot_plugin_sudo_gate/secret.enc`（0600），配置里的明文自动清空。数据统一放在 `AstrBot/data/plugin_data/astrbot_plugin_sudo_gate/`，重装或升级插件不会丢。
 
 ## 配置
 
@@ -27,7 +27,7 @@ LLM 拿不到 shell 的直通权限，只能"申请"，执行与否由按钮决�
 | `provider_id` | 审核模型。留空=跟随对话默认模型 |
 | `agent_nickname` | 审批卡上的称呼。留空=自动用当前 persona 名，取不到则显示「助手」 |
 | `timeout_seconds` | 审批等待，默认 90。必须小于框架的工具执行超时（默认 120 秒） |
-| `sudo_password` | 填一次。加载时加密写入 `data/secret.enc`（0600），配置里的明文自动清空 |
+| `sudo_password` | 填一次。加载时加密写入 `data/plugin_data/astrbot_plugin_sudo_gate/secret.enc`（0600），配置里的明文自动清空 |
 | `approver_umo` | 留空=发到发起会话；填 unified_msg_origin 可固定发给管理员私聊 |
 | `max_output_chars` | 回传输出上限，默认 4000。不超就原样回传，超了只回尾部 |
 | `command_timeout_seconds` | 同步执行等待上限，默认 120。受框架 120 秒工具超时硬顶，实际最多生效 110 秒；更长请用 `background=true` |
@@ -68,7 +68,7 @@ apt update
 sudo_request(command="apt-get -y upgrade", reason="升级系统包", background=True)
 ```
 
-批准后直接起后台进程，输出写 `data/jobs/<job>.log`，退出码写 `<job>.rc`，然后工具立刻返回 job 号。查进度：
+批准后直接起后台进程，输出写 `data/plugin_data/astrbot_plugin_sudo_gate/jobs/<job>.log`，退出码写 `<job>.rc`，然后工具立刻返回 job 号。查进度：
 
 ```
 sudo_job(job_id="<job>", tail_lines=40)
@@ -84,7 +84,7 @@ sudo_job(job_id="<job>", tail_lines=40)
 
 ## 安全边界
 
-- 密钥 `data/key.bin` 与密文 `data/secret.enc` 都是 0600，同机保存：防的是配置被同步或备份带走，防不了能读你 home 目录的人
+- 密钥与密文（`data/plugin_data/astrbot_plugin_sudo_gate/key.bin`、`secret.enc`）都是 0600，同机保存：防的是配置被同步或备份带走，防不了能读你 home 目录的人
 - 按钮回调走 AstrBot 的 button_action 注册表，带 action_id 与过期时间，点击时校验发送者必须是管理员
 - 命令字符串在审批与执行之间不做任何改写，`bash -lc` 原样跑
 - 非管理员会话发起、且没配 `approver_umo` 时直接拒绝，不弹审批
@@ -99,7 +99,16 @@ astrbot_plugin_sudo_gate/
 ├── metadata.yaml      # 插件元信息
 ├── _conf_schema.json  # 配置面板
 ├── README.md
-└── data/              # 运行时生成：secret.enc / key.bin / tickets / jobs / audit.jsonl（不入库）
+└── README.md
+
+运行时数据不落在插件目录，按 AstrBot 规范放在：
+
+```
+AstrBot/data/plugin_data/astrbot_plugin_sudo_gate/
+├── key.bin  secret.enc      # sudo 密码的密钥与密文（0600）
+├── tickets/                 # 审批票据
+├── jobs/                    # 后台任务的日志与退出码
+└── audit.jsonl              # 审计流水
 ```
 
 ## License

@@ -1,5 +1,5 @@
 name: astrbot_plugin_sudo_gate
 desc: sudo 审批闸门：命令先过独立无上下文模型审核，再发 QQ 按钮给管理员确认，批准后插件内部提权执行
 author: qianxiao1234
-version: 0.1.0
+version: 0.2.1
 astrbot_version: ">=4.0.0"

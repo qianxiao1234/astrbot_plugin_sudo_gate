@@ -18,6 +18,7 @@ import base64
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import threading
 import time
@@ -36,7 +37,32 @@ from astrbot.core.platform.button_interaction import (
 
 PLUGIN_NAME = "astrbot_plugin_sudo_gate"
 BASE = Path(__file__).resolve().parent
-DATA = BASE / "data"
+LEGACY_DATA = BASE / "data"
+
+
+def _resolve_data_dir() -> Path:
+    """持久化数据按 AstrBot 规范放 <root>/data/plugin_data/<plugin_name>/。
+
+    优先从插件自身路径反推安装根目录（插件位于 <root>/data/plugins/<name>），
+    不依赖启动时的工作目录；AstrBot 的 get_astrbot_root() 默认取 cwd，
+    在非安装根目录下启动时会指错地方。反推不出来再问 AstrBot 要。
+    """
+    try:
+        plugins_dir = BASE.parent  # <root>/data/plugins
+        root = plugins_dir.parent.parent  # <root>
+        if plugins_dir.name == "plugins" and (root / "data").is_dir():
+            return root / "data" / "plugin_data" / PLUGIN_NAME
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
+
+        return Path(get_astrbot_plugin_data_path()) / PLUGIN_NAME
+    except Exception:  # noqa: BLE001  老版本没有 plugin_data 约定，退回插件目录
+        return BASE / "data"
+
+
+DATA = _resolve_data_dir()
 SECRET = DATA / "secret.enc"
 KEYFILE = DATA / "key.bin"
 AUDIT = DATA / "audit.jsonl"
@@ -129,12 +155,13 @@ def _ticket_find(prefix: str) -> tuple[str, dict] | None:
     return hits[0]
 
 
-@register(PLUGIN_NAME, "qianxiao1234", "sudo 审批闸门：独立审核 + QQ 按钮确认 + 插件内提权", "0.2.0")
+@register(PLUGIN_NAME, "qianxiao1234", "sudo 审批闸门：独立审核 + QQ 按钮确认 + 插件内提权", "0.2.1")
 class SudoGate(Star):
     def __init__(self, context: Context, config: dict | None = None):
         super().__init__(context)
         # 保留原始 config 对象：AstrBotConfig 才有 save_config，dict() 一转换就丢了
         self.config = config if config is not None else {}
+        self._migrate_data_dir()
         DATA.mkdir(parents=True, exist_ok=True)
         TICKETS.mkdir(parents=True, exist_ok=True)
         try:
@@ -143,6 +170,28 @@ class SudoGate(Star):
             logger.error(f"[sudo_gate] 密码迁移失败：{e}")
 
     # ---------------- 密码 ----------------
+
+    def _migrate_data_dir(self) -> None:
+        """0.2.1 之前数据写在插件目录 data/ 下，搬到 plugin_data/<plugin_name>/。"""
+        if LEGACY_DATA == DATA or not LEGACY_DATA.is_dir():
+            return
+        DATA.mkdir(parents=True, exist_ok=True)
+        moved = []
+        for item in LEGACY_DATA.iterdir():
+            target = DATA / item.name
+            if target.exists():
+                continue
+            try:
+                shutil.move(str(item), str(target))
+                moved.append(item.name)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[sudo_gate] 迁移 {item.name} 到 plugin_data 失败：{e}")
+        try:
+            LEGACY_DATA.rmdir()  # 空了就删，没空说明还有没搬完的
+        except OSError:
+            pass
+        if moved:
+            logger.info(f"[sudo_gate] 旧数据已搬到 {DATA}：{', '.join(moved)}")
 
     def _key(self) -> bytes:
         if KEYFILE.exists():
