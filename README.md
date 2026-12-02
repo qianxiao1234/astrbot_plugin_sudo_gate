@@ -31,6 +31,8 @@ LLM 拿不到 shell 的直通权限，只能"申请"，执行与否由按钮决�
 | `approver_umo` | 留空=发到发起会话；填 unified_msg_origin 可固定发给管理员私聊 |
 | `max_output_chars` | 回传输出上限，默认 4000。不超就原样回传，超了只回尾部 |
 | `command_timeout_seconds` | 同步执行等待上限，默认 120。受框架 120 秒工具超时硬顶，实际最多生效 110 秒；更长请用 `background=true` |
+| `audit_keep` | 审计保留条数，默认 500（下限 100）。超了从头部裁掉，不轮转文件 |
+| `job_log_max_mb` | 后台任务单份日志上限，默认 10 MB。靠 `ulimit -f` 硬限，刷屏命令会被 SIGXFSZ 打断 |
 
 ## 审批卡长什么样
 

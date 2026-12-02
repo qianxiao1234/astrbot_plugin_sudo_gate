@@ -545,6 +545,14 @@ class SudoGate(Star):
             err = "sudo 密码被拒（插件里存的那份可能已经过期）\n" + err
         return {"ok": proc.returncode == 0, "code": proc.returncode, "out": out, "err": err}
 
+    def _job_log_blocks(self, default_mb: int = 10) -> int:
+        """ulimit -f 的单位是 1024 字节块。"""
+        try:
+            mb = int(self.config.get("job_log_max_mb") or default_mb)
+        except (TypeError, ValueError):
+            mb = default_mb
+        return max(1, mb) * 1024
+
     def _launch_job(self, rid: str, command: str) -> dict:
         """后台跑：nohup 掉，输出写 data/jobs/<rid>.log，退出码写 <rid>.rc。"""
         password = self._password()
@@ -556,7 +564,8 @@ class SudoGate(Star):
         if not password:
             return {"ok": False, "log": str(log), "err": "插件里没有可用的 sudo 密码"}
         script = (
-            f"( {command}\n) > {shlex.quote(str(log))} 2>&1; "
+            f"ulimit -f {self._job_log_blocks()} 2>/dev/null; "
+            f"( {command}\n) > {shlex.quote(str(log))} 2>&1 < /dev/null; "
             f"echo $? > {shlex.quote(str(rc))}"
         )
         try:
@@ -656,11 +665,35 @@ class SudoGate(Star):
             parts.append("stderr:\n" + err)
         return "\n".join(parts)
 
+    def _audit_keep(self, default: int = 500) -> int:
+        try:
+            keep = int(self.config.get("audit_keep") or default)
+        except (TypeError, ValueError):
+            keep = default
+        return max(100, keep)
+
+    def _trim_audit(self) -> None:
+        """审计只留最近 audit_keep 条，超了整文件重写（几百 KB 的事）。"""
+        keep = self._audit_keep()
+        try:
+            if not AUDIT.exists():
+                return
+            lines = AUDIT.read_text(encoding="utf-8", errors="replace").splitlines()
+            if len(lines) <= keep:
+                return
+            tmp = AUDIT.with_suffix(".tmp")
+            tmp.write_text("\n".join(lines[-keep:]) + "\n", encoding="utf-8")
+            tmp.replace(AUDIT)
+            logger.info(f"[sudo_gate] 审计超过 {keep} 条，已只留最近 {keep} 条")
+        except OSError as e:
+            logger.warning(f"[sudo_gate] 审计裁剪失败：{e}")
+
     def _audit(self, record: dict) -> None:
         try:
             line = json.dumps({"ts": _now(), **record}, ensure_ascii=False)
             with AUDIT.open("a", encoding="utf-8") as f:
                 f.write(line + "\n")
+            self._trim_audit()
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[sudo_gate] 审计写入失败：{e}")
 
