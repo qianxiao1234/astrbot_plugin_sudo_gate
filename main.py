@@ -779,7 +779,9 @@ class SudoGate(Star):
             return "插件里没有 sudo 密码，先到插件设置里填一次，再让我跑"
         admins = self._admin_ids()
         approver = (self.config.get("approver_umo") or "").strip()
-        if admins and not approver and str(event.get_sender_id()) not in admins:
+        if not admins:
+            return "尚未配置管理员（admins_id），sudo 请求没法审批，命令没有执行。请先在框架配置里填好 admins_id"
+        if not approver and str(event.get_sender_id()) not in admins:
             return "这个会话没有审批人，管理员也不在场，sudo 请求没法批。让管理员本人发起，或者在插件设置里配好 approver_umo"
         rid = uuid.uuid4().hex
         review = await self._review(command, reason, event)
@@ -990,7 +992,11 @@ class SudoGate(Star):
 
     async def _check_admin(self, event: AstrMessageEvent, rid: str, item: dict) -> bool:
         admins = self._admin_ids()
-        if admins and str(event.get_sender_id()) not in admins:
+        if not admins:
+            await event.send(MessageChain(chain=[Plain("尚未配置管理员（admins_id），无法审批")]))
+            self._audit({"rid": rid, "command": item["command"], "decision": "no_admin_configured"})
+            return False
+        if str(event.get_sender_id()) not in admins:
             await event.send(MessageChain(chain=[Plain("只有管理员能批这条")]))
             self._audit({"rid": rid, "command": item["command"], "decision": "non_admin_click"})
             return False
