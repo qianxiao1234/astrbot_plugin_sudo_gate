@@ -91,6 +91,7 @@ sudo_job(job_id="<job>", tail_lines=40)
 - 按钮回调走 AstrBot 的 button_action 注册表，带 action_id 与过期时间，点击时校验发送者必须是管理员
 - 命令字符串在审批与执行之间不做任何改写，`bash -lc` 原样跑
 - 非管理员会话发起、且没配 `approver_umo` 时直接拒绝，不弹审批
+- 未配置 `admins_id` 时整个闸门 fail-closed：发起与审批都直接拒绝，不会因为管理员列表为空而放行任何人
 - `sudo -S` 要占用 stdin 喂密码，交互式命令（vim、top）跑不了
 - 审核调用复用 AstrBot 里已有的 provider 实例，不起子 Agent、不新建连接池
 

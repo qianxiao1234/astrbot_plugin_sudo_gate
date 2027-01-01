@@ -779,7 +779,11 @@ class SudoGate(Star):
             return "插件里没有 sudo 密码，先到插件设置里填一次，再让我跑"
         admins = self._admin_ids()
         approver = (self.config.get("approver_umo") or "").strip()
-        if admins and not approver and str(event.get_sender_id()) not in admins:
+        if not admins:
+            # fail-closed：审批权来自 admins_id，没配管理员时后续审批必然过不了，
+            # 发起端也直接拒绝，避免出现"谁都能发、谁都能批"的敞口
+            return "AstrBot 里没有配置 admins_id，没有人有审批权，sudo 请求不受理。先在框架配置里把管理员 QQ 号填进 admins_id"
+        if not approver and str(event.get_sender_id()) not in admins:
             return "这个会话没有审批人，管理员也不在场，sudo 请求没法批。让管理员本人发起，或者在插件设置里配好 approver_umo"
         rid = uuid.uuid4().hex
         review = await self._review(command, reason, event)
@@ -990,7 +994,12 @@ class SudoGate(Star):
 
     async def _check_admin(self, event: AstrMessageEvent, rid: str, item: dict) -> bool:
         admins = self._admin_ids()
-        if admins and str(event.get_sender_id()) not in admins:
+        if not admins:
+            # fail-closed：没配管理员就没人有审批权，不能因为列表为空而放行所有人
+            await event.send(MessageChain(chain=[Plain("尚未配置管理员（admins_id），没有人能审批这条请求")]))
+            self._audit({"rid": rid, "command": item["command"], "decision": "no_admin_configured"})
+            return False
+        if str(event.get_sender_id()) not in admins:
             await event.send(MessageChain(chain=[Plain("只有管理员能批这条")]))
             self._audit({"rid": rid, "command": item["command"], "decision": "non_admin_click"})
             return False
